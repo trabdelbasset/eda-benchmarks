@@ -5,6 +5,17 @@ SHELL := /usr/bin/env bash
 .SHELLFLAGS := -eu -o pipefail -c
 
 YOSYS_COMMAND ?= yosys
+ECC_COMMAND ?= ecc
+ECC_PRESET ?= syn_sta
+ECC_WORKSPACE ?=
+ECC_PDK_ROOT ?=
+ECC_THREADS ?=
+ECC_OVERWRITE ?= 0
+ECC_RESUME ?= 0
+ECC_FROM ?=
+ECC_TO ?=
+ECC_ONLY ?=
+ECC_SET ?=
 DESIGN ?=
 INTRA_THREADS ?=
 AST ?= 0
@@ -36,14 +47,20 @@ ELABORATE_GOALS := $(addprefix elaborate-,$(TARGETS))
 YOSYS_GOALS := $(foreach target,$(TARGETS),$(foreach tech,$(call target_techs,$(target)),yosys-$(target)-$(tech)))
 SELECTED_DESIGNS := $(if $(DESIGN),$(DESIGN),$(TARGETS))
 SELECTED_YOSYS_GOALS := $(foreach target,$(SELECTED_DESIGNS),$(foreach tech,$(if $(TECH),$(filter $(TECH),$(call target_techs,$(target))),$(call target_techs,$(target))),yosys-$(target)-$(tech)))
+target_ecc_dirs = $(wildcard $(call target_dir,$(1))/*/ecc.sdc)
+target_ecc_techs = $(notdir $(patsubst %/,%,$(dir $(call target_ecc_dirs,$(1)))))
+ECC_TECHNOLOGIES := $(sort $(foreach target,$(TARGETS),$(call target_ecc_techs,$(target))))
+ECC_GOALS := $(foreach target,$(TARGETS),$(foreach tech,$(call target_ecc_techs,$(target)),ecc-$(target)-$(tech)))
+SELECTED_ECC_GOALS := $(foreach target,$(SELECTED_DESIGNS),$(foreach tech,$(if $(TECH),$(filter $(TECH),$(call target_ecc_techs,$(target))),$(call target_ecc_techs,$(target))),ecc-$(target)-$(tech)))
 verilator_tests = $(notdir $(patsubst %/,%,$(dir $(wildcard $(call target_dir,$(1))/verilator/*/filelist.f))))
 VERILATOR_GOALS := $(foreach target,$(TARGETS),$(foreach test,$(call verilator_tests,$(target)),verilator-$(target)-$(test)))
 selected_verilator_cases = $(if $(TESTCASE),$(filter $(verilator_cases_$(1)_$(2)),$(TESTCASE)),$(verilator_cases_$(1)_$(2)))
 SELECTED_VERILATOR_GOALS = $(foreach target,$(SELECTED_DESIGNS),$(foreach test,$(if $(TEST),$(filter $(TEST),$(call verilator_tests,$(target))),$(call verilator_tests,$(target))),$(if $(call selected_verilator_cases,$(target),$(test)),verilator-$(target)-$(test))))
 
 .PHONY: help list elaborate yosys check-selection \
+        ecc check-ecc-selection \
         verilator check-verilator-selection \
-        $(ELABORATE_GOALS) $(YOSYS_GOALS) $(VERILATOR_GOALS)
+        $(ELABORATE_GOALS) $(YOSYS_GOALS) $(ECC_GOALS) $(VERILATOR_GOALS)
 
 help:
 	@printf '%s\n' \
@@ -53,6 +70,11 @@ help:
 	  '  make yosys [DESIGN=<design.variant>] [TECH=<technology>]' \
 	  '             [INTRA_THREADS=<count>] [YOSYS_COMMAND=<command>] [CHECK=1] [BLIF=0]' \
 	  '             [PRUNE_RVFI=1 (prune CVA6 RVFI output)]' \
+	  '  make ecc [DESIGN=<design.variant>] [TECH=<technology>]' \
+	  '           [ECC_COMMAND=<command>] [ECC_PRESET=syn_sta|rtl2gds]' \
+	  '           [ECC_PDK_ROOT=<path>] [ECC_WORKSPACE=<name>] [ECC_THREADS=<count>]' \
+	  '           [ECC_OVERWRITE=0|1] [ECC_RESUME=0|1]' \
+	  '           [ECC_FROM=<step>] [ECC_TO=<step>] [ECC_ONLY=<step>] [ECC_SET="<k=v ...>"]' \
 	  '  make verilator [DESIGN=<design.variant>] [TEST=<test>] [TESTCASE=<testcase>]' \
 	  '                VERILATOR_COMMAND=<path> [-j<count>]' \
 	  '                [TIMEOUT=0] [SEED=1]' \
@@ -66,6 +88,8 @@ list:
 elaborate: $(if $(DESIGN),elaborate-$(DESIGN),$(ELABORATE_GOALS))
 
 yosys: check-selection $(SELECTED_YOSYS_GOALS)
+
+ecc: check-ecc-selection $(SELECTED_ECC_GOALS)
 
 check-verilator-selection:
 	@if [[ -n '$(DESIGN)' && -z '$(filter $(DESIGN),$(TARGETS))' ]]; then \
@@ -146,3 +170,43 @@ yosys-$(1)-$(2):
 endef
 
 $(foreach target,$(TARGETS),$(foreach tech,$(call target_techs,$(target)),$(eval $(call declare_yosys_rule,$(target),$(tech)))))
+
+check-ecc-selection:
+	@if [[ -n '$(DESIGN)' && -z '$(filter $(DESIGN),$(TARGETS))' ]]; then \
+	  printf 'Unknown design: %s\n' '$(DESIGN)' >&2; exit 2; \
+	fi
+	@if [[ -n '$(TECH)' && -z '$(filter $(TECH),$(ECC_TECHNOLOGIES))' ]]; then \
+	  printf 'Unsupported ECC technology: %s (supported: %s)\n' '$(TECH)' '$(or $(ECC_TECHNOLOGIES),-)' >&2; exit 2; \
+	fi
+	@if [[ -n '$(DESIGN)' && -n '$(TECH)' && \
+	       -z '$(filter $(TECH),$(call target_ecc_techs,$(DESIGN)))' ]]; then \
+	  printf '%s does not support ECC technology %s\n' '$(DESIGN)' '$(TECH)' >&2; exit 2; \
+	fi
+	@if [[ -z '$(strip $(SELECTED_ECC_GOALS))' ]]; then \
+	  printf 'No ECC targets match DESIGN=%s TECH=%s.\n' '$(DESIGN)' '$(TECH)' >&2; exit 2; \
+	fi
+
+define declare_ecc_rule
+.PHONY: ecc-$(1)-$(2)
+ecc-$(1)-$(2):
+	@printf '\n===== %s [%s/ecc] =====\n' '$(1)' '$(2)'
+	@BENCH_DESIGN='$(1)' \
+	 BENCH_TECH='$(2)' \
+	 BENCH_TOP='$($(1).TOP)' \
+	 BENCH_INTRA_THREADS='$(INTRA_THREADS)' \
+	 ECC_COMMAND='$(ECC_COMMAND)' \
+	 ECC_PRESET='$(ECC_PRESET)' \
+	 ECC_WORKSPACE='$(ECC_WORKSPACE)' \
+	 ECC_PDK_ROOT='$(ECC_PDK_ROOT)' \
+	 ECC_THREADS='$(ECC_THREADS)' \
+	 ECC_OVERWRITE='$(ECC_OVERWRITE)' \
+	 ECC_RESUME='$(ECC_RESUME)' \
+	 ECC_FROM='$(ECC_FROM)' \
+	 ECC_TO='$(ECC_TO)' \
+	 ECC_ONLY='$(ECC_ONLY)' \
+	 ECC_SET='$(ECC_SET)' \
+	 ./common/ecc.sh
+	@printf 'PASS: %s [%s/ecc]\n' '$(1)' '$(2)'
+endef
+
+$(foreach target,$(TARGETS),$(foreach tech,$(call target_ecc_techs,$(target)),$(eval $(call declare_ecc_rule,$(target),$(tech)))))

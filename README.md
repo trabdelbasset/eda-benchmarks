@@ -76,6 +76,7 @@ Prepared RTL, headers, variant-specific file lists, constraints, and flow script
   variants/<variant>/
     *.sv                        benchmark top/wrapper sources
     <technology>/default.sdc    technology-specific constraints (ASAP7 only)
+    <technology>/ecc.sdc        ECC 5-field constraint template (`ics55` only)
     <technology>/yosys.tcl      technology-specific Yosys synthesis flow
     yosys-slang.args            Slang options shared by Yosys flows (optional)
     filelist.f                  file paths
@@ -85,8 +86,10 @@ targets.mk                      target list
 testbenches.mk                  testbench tops for exported simulation tests
 tools/install-verilator.sh      optional installer for the design’s pinned simulator
 Makefile                        flow entry point
+README_ECC.md                   ICS55 & ECC setup guide and current limitations
 common/
   backup.sh                     timestamped output backups
+  ecc.sh                        ECC flow launcher
   elaborate.sh                  Yosys elaboration launcher
   elaborate.tcl                 Yosys elaboration flow
   yosys.sh                      Yosys synthesis launcher
@@ -196,7 +199,7 @@ done
 <details>
 <summary>Set up other technologies</summary>
 
-Currently, `gf180mcu_7t`, `gf180mcu_9t`, and `c4m-ihpsg13g2` flows are also included. As with ASAP7, clone or link the library checkout at `technologies/<technology>/technology/`.
+Currently, `gf180mcu_7t`, `gf180mcu_9t`, `c4m-ihpsg13g2`, and `ics55` flows are also included. As with ASAP7, clone or link the library checkout at `technologies/<technology>/technology/`.
 
 <details>
 <summary>Instructions for gf180mcu_7t</summary>
@@ -261,7 +264,20 @@ Setup uses `libs.ref/StdCellLib/liberty/StdCellLib_nom.lib` (nominal core cells)
 
 </details>
 
-These technologies do not include SDC files. The Yosys synthesis flow performs cell mapping without reading timing constraints.
+<details>
+<summary>Instructions for ics55</summary>
+
+Link an existing `icsprout55-pdk` checkout (or set `ECC_PDK_ROOT`):
+
+```sh
+ln -s /path/to/icsprout55-pdk technologies/ics55/technology
+```
+
+Setup auto-detects `ics55-v2` (default) and `ics55-v1` via `<pdk>/VERSION` or standard-cell directory layout, defaults to the nominal corner (`ICS55_CORNER=tt`, or `ss`) and base VT (`ICS55_VTS=SVT` on `v2`, `H7CR` on `v1`). Select this flow with `TECH=ics55`.
+
+</details>
+
+These technologies do not include standalone Tcl SDC files for Yosys (`ics55` includes `ecc.sdc` for the ECC flow below). The Yosys synthesis flow performs cell mapping without reading timing constraints.
 
 </details>
 
@@ -285,6 +301,18 @@ The largest variants use hierarchical synthesis to avoid elaborating and mapping
 The intermediate `check` calls above report RTL and mapped-design diagnostics without terminating synthesis. Enable the optional final netlist readback check with `make yosys CHECK=1` (default: `CHECK=0`). With this enabled, `check_results` clears the in-memory design, reloads the emitted netlists, and performs strict structural validation. Missing modules, port-width resizing, structural errors, and unmapped cells cause the Make target to fail. Note that enabling this check may substantially increase peak RAM usage compared with synthesis alone.
 
 Synthesis outputs are written under `<design>/variants/<variant>/<technology>/`: Verilog (`.v`) and BLIF (`.blif`) netlists in `results/yosys/` (set `BLIF=0` to disable BLIF output), per-stage statistics in `reports/yosys/synthesis.rpt`, and the log in `logs/yosys.log`. With `CHECK=1`, the flow checks hierarchy consistency and writes statistics to `reports/yosys/linked.rpt`. Existing result and report directories and the log are backed up with timestamps before each run.
+
+
+## ECC flow
+
+With the ICS55 PDK linked at `technologies/ics55/technology` (or `ECC_PDK_ROOT` set) and the official ECC toolchain configured, run ECC synthesis or full RTL-to-GDS with:
+
+```sh
+make ecc DESIGN=spi_host.default ECC_COMMAND=/path/to/ecc ECC_THREADS=8
+make ecc DESIGN=spi_host.default ECC_PRESET=rtl2gds ECC_COMMAND=/path/to/ecc ECC_THREADS=8
+```
+
+See [`README_ECC.md`](README_ECC.md) (or `flows/README_ECC.md` in the source repository) for setup details, Make options, benchmark status, and current limitations.
 
 
 ## Simulation tools
